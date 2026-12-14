@@ -132,7 +132,7 @@
 const PC = globalThis.PrayerCalc;
 const APP_URL = "https://azzamah-dotcom.github.io/Azzamah/";
 const PNAMES = { fajr: "الفجر", dhuhr: "الظهر", asr: "العصر", maghrib: "المغرب", isha: "العشاء" };
-const NDEF = { adhan: true, iqama: true, after: true, adhkar: true, iq: { fajr: 20, dhuhr: 15, asr: 15, maghrib: 10, isha: 15 } };
+const NDEF = { adhan: true, iqama: true, after: true, adhkar: true, follow: true, ramadan: true, iq: { fajr: 20, dhuhr: 15, asr: 15, maghrib: 10, isha: 15 } };
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -331,6 +331,14 @@ function kidEventsFor(s, day, prof) {
   return ev;
 }
 
+// Hijri month and day (Umm al-Qura) of a local calendar day.
+function hijriOf(day) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "numeric" }).formatToParts(new Date(Date.UTC(day.y, day.m, day.d, 12)));
+    const o = {}; parts.forEach(function (p) { o[p.type] = parseInt(p.value, 10); });
+    return { m: o.month, d: o.day };
+  } catch (e) { return { m: 0, d: 0 }; }
+}
 function eventsFor(s, day, prof) {
   if (s.mode === "kids") return kidEventsFor(s, day, prof);
   const n = Object.assign({}, NDEF, s.n || {});
@@ -347,11 +355,28 @@ function eventsFor(s, day, prof) {
     if (n.iqama && !(k === "dhuhr" && fri)) ev.push({ tag: id + k + "i", at: t[k] + (n.iq[k] || 0) * 60000, title: "إقامة صلاة " + name, body: "حان موعد الإقامة تقريبًا، أدرك صلاة الجماعة.", url: "#times" });
     if (n.after) ev.push({ tag: id + k + "h", at: t[k] + 3600000, title: "هل صليت " + name + "؟", body: "مضت ساعة على أذان " + name + ". «أحب الأعمال إلى الله: الصلاة على وقتها».", url: "#times" });
   }
+  // Adhkar finished today on this phone (sent by the app): no reminder for them.
+  const done = s.adone && s.adone.day === id ? s.adone.ks || [] : [];
   if (n.adhkar) {
-    ev.push({ tag: id + "am", at: t.fajr + 40 * 60000, title: "☀️ أذكار الصباح", body: "حان وقت أذكار الصباح، اغتنمها قبل أن يشغلك يومك.", url: "#morning" });
-    ev.push({ tag: id + "pm", at: t.asr + 30 * 60000, title: "🌙 أذكار المساء", body: "حان وقت أذكار المساء قبل غروب الشمس.", url: "#evening" });
-    ev.push({ tag: id + "sl", at: t.isha + 150 * 60000, title: "أذكار النوم", body: "لا تنسَ أذكار النوم قبل أن تنام.", url: "#sleep" });
+    if (done.indexOf("am") < 0) {
+      ev.push({ tag: id + "am", at: t.fajr + 40 * 60000, title: "☀️ أذكار الصباح", body: "حان وقت أذكار الصباح، اغتنمها قبل أن يشغلك يومك.", url: "#morning" });
+      if (n.follow) ev.push({ tag: id + "am2", at: t.sunrise + 120 * 60000, title: "☀️ لم تكمل أذكار الصباح بعد", body: "ما زال في الوقت متّسع، دقائق قليلة تحصّن بها يومك.", url: "#morning" });
+    }
+    if (done.indexOf("pm") < 0) {
+      ev.push({ tag: id + "pm", at: t.asr + 30 * 60000, title: "🌙 أذكار المساء", body: "حان وقت أذكار المساء قبل غروب الشمس.", url: "#evening" });
+      if (n.follow) ev.push({ tag: id + "pm2", at: t.maghrib - 20 * 60000, title: "🌙 لم تكمل أذكار المساء بعد", body: "بقي قليل على غروب الشمس، أدرك أذكار المساء.", url: "#evening" });
+    }
+    if (done.indexOf("sl") < 0) ev.push({ tag: id + "sl", at: t.isha + 150 * 60000, title: "أذكار النوم", body: "لا تنسَ أذكار النوم قبل أن تنام.", url: "#sleep" });
     if (fri) ev.push({ tag: id + "fr", at: t.sunrise + 90 * 60000, title: "🕌 اليوم الجمعة", body: "سورة الكهف، والإكثار من الصلاة على النبي ﷺ، والتبكير إلى الصلاة، وساعة الإجابة آخر ساعة بعد العصر.", url: "#friday" });
+  }
+  const h = hijriOf(day);
+  if (n.ramadan && h.m === 9) {
+    ev.push({ tag: id + "suh", at: t.fajr - 45 * 60000, title: "🌙 السحور", body: "«تسحّروا فإن في السحور بركة». بقي ٤٥ دقيقة على أذان الفجر.", url: "#ramadan" });
+    // The Maghrib adhan becomes the iftar notice (one notification, not two).
+    const mg = ev.find(function (e) { return e.tag === id + "maghriba"; });
+    const ift = { title: "🌙 أذان المغرب · حان الإفطار", body: "ذهب الظمأ، وابتلّت العروق، وثبت الأجر إن شاء الله. تقبّل الله صيامك.", url: "#ramadan" };
+    if (mg) Object.assign(mg, ift); else ev.push(Object.assign({ tag: id + "ift", at: t.maghrib }, ift));
+    if (h.d >= 20) ev.push({ tag: id + "qdr", at: t.isha + 90 * 60000, title: "✨ العشر الأواخر", body: "تحرّوا ليلة القدر: «اللهم إنك عفو تحب العفو فاعف عني».", url: "#ramadan" });
   }
   return ev;
 }
@@ -426,10 +451,25 @@ export default {
       if (b.marks && typeof b.marks.day === "string") rec.marks = { day: b.marks.day.slice(0, 12), done: cleanDone(b.marks.done) };
       else if (prev && prev.marks) rec.marks = prev.marks;
       if (prev && prev.hist) rec.hist = prev.hist;
+      if (prev && prev.adone) rec.adone = prev.adone;
       if (rec.mode === "kids" && rec.marks) setHist(rec, rec.marks.day, rec.marks.done);
       const subs = all.filter(function (s) { return s.sub.endpoint !== rec.sub.endpoint; });
       subs.push(rec);
       await env.SUBS.put("subs", JSON.stringify(subs.slice(-500)));
+      return json({ ok: true });
+    }
+    // Adhkar finished on a phone: today's reminder for them is skipped.
+    if (url.pathname === "/adhkar/done" && request.method === "POST") {
+      let b = {};
+      try { b = await request.json(); } catch (e) { return json({ error: "bad json" }, 400); }
+      const day = String(b.day || "").slice(0, 12), k = String(b.k || "");
+      if (["am", "pm", "sl"].indexOf(k) < 0 || !b.endpoint) return json({ error: "bad request" }, 400);
+      const subs = (await env.SUBS.get("subs", "json")) || [];
+      const s = subs.find(function (x) { return x.sub.endpoint === b.endpoint; });
+      if (!s) return json({ ok: true, found: false });
+      if (!s.adone || s.adone.day !== day) s.adone = { day: day, ks: [] };
+      if (s.adone.ks.indexOf(k) < 0) s.adone.ks.push(k);
+      await env.SUBS.put("subs", JSON.stringify(subs));
       return json({ ok: true });
     }
     // ---------- kids app ----------

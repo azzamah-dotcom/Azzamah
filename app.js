@@ -109,7 +109,11 @@
   window.addEventListener("resize", updateChipFade);
   function renderChips(cat) {
     chipsEl.textContent = "";
-    data.cats.forEach(function (c) {
+    // The Ramadan section shows from the start of Sha'ban, and comes first during Ramadan.
+    var ri = ramadanInfo(), cats = data.cats.slice();
+    if (ri.on) cats.sort(function (a, b) { return (b.id === "ramadan") - (a.id === "ramadan"); });
+    cats.forEach(function (c) {
+      if (c.id === "ramadan" && !(ri.on || ri.soon || cat === "ramadan")) return;
       // The Friday section shows only on Friday, once opened from the Friday note or notification.
       if (c.id === "friday" && !(cat === "friday" && new Date().getDay() === 5)) return;
       var a = el("a", "chip", chipLabel(c));
@@ -123,6 +127,10 @@
     my.title = "أدعيتي الخاصة";
     my.setAttribute("aria-current", cat === "mine" ? "true" : "false");
     chipsEl.appendChild(my);
+    var tbc = el("a", "chip", "المسبحة");
+    tbc.href = "#tasbih";
+    tbc.setAttribute("aria-current", cat === "tasbih" ? "true" : "false");
+    chipsEl.appendChild(tbc);
     var pr = el("a", "chip", "المواقيت");
     pr.title = "أوقات الصلاة";
     pr.href = "#times";
@@ -166,18 +174,21 @@
     if (!data) return;
     renderBannerData();
     $("fridayNote").hidden = !(new Date().getDay() === 5 && data.cats.some(function (c) { return c.id === "friday"; }) && location.hash !== "#friday");
-    var view = location.hash === "#qibla" ? "qibla" : location.hash === "#times" ? "times" : "adhkar";
+    var view = location.hash === "#qibla" ? "qibla" : location.hash === "#times" ? "times" : location.hash === "#tasbih" ? "tasbih" : "adhkar";
     $("adhkarView").hidden = view !== "adhkar";
+    $("tasbihView").hidden = view !== "tasbih";
     $("qiblaView").hidden = view !== "qibla";
     $("prayerView").hidden = view !== "times";
     $("nextPrayer").hidden = view === "times" || !ptTimes;
     if (view !== "adhkar") {
       renderChips(view);
-      if (view === "qibla") openQibla(); else { locate(); renderPrayer(); }
+      if (view === "qibla") openQibla(); else if (view === "tasbih") renderTasbih(); else { locate(); renderPrayer(); }
       $("addForm").hidden = true; $("editBar").hidden = !editing;
       return;
     }
     var cat = currentCat(), MINE = cat === "mine";
+    $("rmPanel").hidden = cat !== "ramadan";
+    if (cat === "ramadan") renderRamadan();
     var catObj = MINE ? { id: "mine", name: "أدعيتي" } : data.cats.filter(function (c) { return c.id === cat; })[0];
     renderChips(cat);
     var sl = cat === "prayer" ? prayerSlot() : null;
@@ -255,7 +266,28 @@
         card.classList.toggle("removed", !!removed[it.id]);
       }
       cardState(card, it);
+      // Long press: undo one count (for a mistaken tap).
+      var lpTimer = null, lpFired = false, lpX = 0, lpY = 0;
+      card.addEventListener("pointerdown", function (ev) {
+        lpFired = false;
+        if ((editing && !MINE) || (MINE && myEditing) || ev.target.closest("button")) return;
+        lpX = ev.clientX; lpY = ev.clientY;
+        lpTimer = setTimeout(function () { lpFired = true; undoOne(); }, 550);
+      });
+      card.addEventListener("pointermove", function (ev) { if (lpTimer && (Math.abs(ev.clientX - lpX) > 10 || Math.abs(ev.clientY - lpY) > 10)) { clearTimeout(lpTimer); lpTimer = null; } });
+      ["pointerup", "pointerleave", "pointercancel"].forEach(function (n) { card.addEventListener(n, function () { clearTimeout(lpTimer); lpTimer = null; }); });
+      card.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+      function undoOne() {
+        var n = countOf(it), l = left(it);
+        if (l >= n) { toast("لا يوجد عدّ للتراجع عنه"); return; }
+        prog.left[it.id] = l + 1; saveProg();
+        cardState(card, it); updateProgress(items);
+        if (it.k === "task") { var lb0 = card.querySelector(".lbl"); if (lb0) lb0.textContent = "سُنّة"; }
+        haptic(15, 1);
+        toast("تراجعت عدّة واحدة");
+      }
       function tap() {
+        if (lpFired) { lpFired = false; return; }
         if ((editing && !MINE) || (MINE && myEditing)) return;
         checkDay();
         var l = left(it);
@@ -269,7 +301,7 @@
         if (allDone) haptic([120, 70, 120, 70, 260], 3);
         else if (finished) haptic([70, 50, 70], 2);
         else haptic(25, 1);
-        if (allDone) setTimeout(function () { celebrate(catObj); }, 350);
+        if (allDone) { markAdhkarDone(cat); setTimeout(function () { celebrate(catObj); }, 350); }
         if (finished && !allDone) {
           var next = card.nextElementSibling;
           while (next && (!next.classList.contains("card") || next.classList.contains("done"))) next = next.nextElementSibling;
@@ -284,6 +316,8 @@
       listEl.appendChild(card);
     });
     updateProgress(items);
+    lastItems = items; lastCatObj = catObj; lastCat = cat;
+    $("focusBtn").hidden = !items.length || editing || (MINE && myEditing);
     $("addForm").hidden = !editing || MINE;
     $("myAdd").hidden = !(MINE && myEditing);
     $("myEdit").hidden = !MINE;
@@ -760,7 +794,7 @@
     $("ptCity").textContent = place.city || "موقعك الحالي";
     var dateTxt = "";
     try {
-      dateTxt = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "long", year: "numeric" }).format(new Date()) +
+      dateTxt = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "long", year: "numeric" }).format(new Date(Date.now() + hijriOff() * 86400000)) +
         " · " + new Intl.DateTimeFormat("ar-u-nu-latn", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
     } catch (e) {}
     $("ptDate").textContent = dateTxt;
@@ -780,6 +814,7 @@
     $("ptMethod").textContent = "طريقة الحساب: " + m.name + " · العصر: " + (ptHanafi() ? "الحنفي" : "الجمهور") +
       ". قد تختلف الأوقات دقيقة أو دقيقتين عن تقويم مسجدك، ويمكن تغيير الطريقة من الإعدادات ⚙️.";
     tickPrayer();
+    tickRamadan();
   }
   function tickPrayer() {
     if (!ptTimes) return;
@@ -822,9 +857,10 @@
   })();
   computeTimes();
   setInterval(tickPrayer, 1000);
+  setInterval(tickRamadan, 1000);
 
   // ---------- Alerts: adhan, iqama, "did you pray?", and adhkar reminders ----------
-  var NDEF = { adhan: true, iqama: true, after: true, adhkar: true, sound: true, iq: { fajr: 20, dhuhr: 15, asr: 15, maghrib: 10, isha: 15 } };
+  var NDEF = { adhan: true, iqama: true, after: true, adhkar: true, follow: true, ramadan: true, sound: true, iq: { fajr: 20, dhuhr: 15, asr: 15, maghrib: 10, isha: 15 } };
   var nset = clone(NDEF);
   try { var ns = JSON.parse(lsGet("azkar-notif") || "null"); if (ns) { for (var nk in ns) nset[nk] = ns[nk]; nset.iq = Object.assign({}, NDEF.iq, ns.iq || {}); } } catch (e) {}
   function saveN() { lsSet("azkar-notif", JSON.stringify(nset)); if (typeof syncPush === "function") syncPush(); }
@@ -839,11 +875,27 @@
       if (nset.iqama && !(k === "dhuhr" && fri)) ev.push({ id: day + k + "i", at: at + (nset.iq[k] || 0) * 60000, kind: "chime", title: "إقامة صلاة " + name, body: "حان موعد الإقامة تقريبًا، أدرك صلاة الجماعة.", url: "#times" });
       if (nset.after) ev.push({ id: day + k + "h", at: at + 3600000, kind: "chime", title: "هل صليت " + name + "؟", body: "مضت ساعة على أذان " + name + ". سُئل النبي ﷺ: أي العمل أحب إلى الله؟ قال: «الصلاة على وقتها» (البخاري 527).", url: "#times" });
     });
+    var done = adoneGet();
     if (nset.adhkar) {
-      ev.push({ id: day + "am", at: t.fajr.getTime() + 40 * 60000, kind: "chime", title: "أذكار الصباح", body: "حان وقت أذكار الصباح، اغتنمها قبل أن يشغلك يومك.", url: "#morning", go: "افتح أذكار الصباح" });
-      ev.push({ id: day + "pm", at: t.asr.getTime() + 30 * 60000, kind: "chime", title: "أذكار المساء", body: "حان وقت أذكار المساء قبل غروب الشمس.", url: "#evening", go: "افتح أذكار المساء" });
-      ev.push({ id: day + "sl", at: t.isha.getTime() + 150 * 60000, kind: "chime", title: "أذكار النوم", body: "لا تنسَ أذكار النوم قبل أن تنام.", url: "#sleep", go: "افتح أذكار النوم" });
+      if (done.indexOf("am") < 0) {
+        ev.push({ id: day + "am", at: t.fajr.getTime() + 40 * 60000, kind: "chime", title: "أذكار الصباح", body: "حان وقت أذكار الصباح، اغتنمها قبل أن يشغلك يومك.", url: "#morning", go: "افتح أذكار الصباح" });
+        if (nset.follow) ev.push({ id: day + "am2", at: t.sunrise.getTime() + 120 * 60000, kind: "chime", title: "لم تكمل أذكار الصباح بعد", body: "ما زال في الوقت متّسع، دقائق قليلة تحصّن بها يومك.", url: "#morning", go: "أكمل أذكار الصباح" });
+      }
+      if (done.indexOf("pm") < 0) {
+        ev.push({ id: day + "pm", at: t.asr.getTime() + 30 * 60000, kind: "chime", title: "أذكار المساء", body: "حان وقت أذكار المساء قبل غروب الشمس.", url: "#evening", go: "افتح أذكار المساء" });
+        if (nset.follow) ev.push({ id: day + "pm2", at: t.maghrib.getTime() - 20 * 60000, kind: "chime", title: "لم تكمل أذكار المساء بعد", body: "بقي قليل على غروب الشمس، أدرك أذكار المساء.", url: "#evening", go: "أكمل أذكار المساء" });
+      }
+      if (done.indexOf("sl") < 0) ev.push({ id: day + "sl", at: t.isha.getTime() + 150 * 60000, kind: "chime", title: "أذكار النوم", body: "لا تنسَ أذكار النوم قبل أن تنام.", url: "#sleep", go: "افتح أذكار النوم" });
       if (new Date().getDay() === 5) ev.push({ id: day + "fr", at: t.sunrise.getTime() + 90 * 60000, kind: "chime", title: "🕌 اليوم الجمعة", body: "سورة الكهف، والإكثار من الصلاة على النبي ﷺ، والتبكير إلى الصلاة، وساعة الإجابة آخر ساعة بعد العصر.", url: "#friday", go: "افتح سنن الجمعة" });
+    }
+    var ri = ramadanInfo();
+    if (nset.ramadan && ri.on) {
+      ev.push({ id: day + "suh", at: t.fajr.getTime() - 45 * 60000, kind: "chime", title: "السحور", body: "«تسحّروا فإن في السحور بركة». بقي ٤٥ دقيقة على أذان الفجر.", url: "#ramadan", go: "افتح رمضان" });
+      var mg = ev.filter(function (e) { return e.id === day + "maghriba"; })[0];
+      var ift = { title: "أذان المغرب · حان الإفطار 🌙", body: "ذهب الظمأ، وابتلّت العروق، وثبت الأجر إن شاء الله. تقبّل الله صيامك.", url: "#ramadan", go: "افتح رمضان" };
+      if (mg) { for (var fk in ift) mg[fk] = ift[fk]; }
+      else ev.push(Object.assign({ id: day + "ift", at: t.maghrib.getTime(), kind: "chime" }, ift));
+      if (ri.day >= 20) ev.push({ id: day + "qdr", at: t.isha.getTime() + 90 * 60000, kind: "chime", title: "العشر الأواخر ✨", body: "تحرّوا ليلة القدر: «اللهم إنك عفو تحب العفو فاعف عني».", url: "#ramadan", go: "افتح رمضان" });
     }
     return ev;
   }
@@ -978,7 +1030,7 @@
     if (pushUrl() && ep) fetch(pushUrl() + "/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: ep }) }).catch(function () {});
   });
   // Settings controls
-  ["adhan", "iqama", "after", "adhkar", "sound"].forEach(function (k) {
+  ["adhan", "iqama", "after", "adhkar", "follow", "ramadan", "sound"].forEach(function (k) {
     var box = $("n" + k.charAt(0).toUpperCase() + k.slice(1));
     box.checked = !!nset[k];
     box.addEventListener("change", function () { nset[k] = box.checked; saveN(); });
@@ -1021,7 +1073,7 @@
       return fetch(base + "/subscribe", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sub: sub.toJSON(), lat: place.lat, lon: place.lon, tz: tz, method: ptMethod(), hanafi: ptHanafi(), city: place.city || "",
-          n: { adhan: nset.adhan, iqama: nset.iqama, after: nset.after, adhkar: nset.adhkar, iq: nset.iq } })
+          n: { adhan: nset.adhan, iqama: nset.iqama, after: nset.after, adhkar: nset.adhkar, follow: nset.follow, ramadan: nset.ramadan, iq: nset.iq } })
       }).then(function (r) { pushOk = r.ok; lsSet("azkar-push-ep", sub.endpoint); });
     }).catch(function () { pushOk = false; });
   }
@@ -1271,6 +1323,330 @@
   });
   window.addEventListener("hashchange", onHash);
 
+  // ---------- smart reminders: a finished section stops today's reminder for it ----------
+  var lastItems = [], lastCatObj = null, lastCat = "";
+  function adoneGet() {
+    try { var a = JSON.parse(lsGet("azkar-adone") || "null"); if (a && a.day === todayStr() && Array.isArray(a.ks)) return a.ks; } catch (e) {}
+    return [];
+  }
+  function markAdhkarDone(cat) {
+    var k = { morning: "am", evening: "pm", sleep: "sl" }[cat];
+    if (!k) return;
+    var ks = adoneGet();
+    if (ks.indexOf(k) < 0) ks.push(k);
+    lsSet("azkar-adone", JSON.stringify({ day: todayStr(), ks: ks }));
+    var ep = lsGet("azkar-push-ep");
+    if (pushUrl() && ep) fetch(pushUrl() + "/adhkar/done", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: ep, day: todayStr(), k: k }) }).catch(function () {});
+  }
+
+  // ---------- appearance: follow the phone, or always light / dark ----------
+  function applyTheme(t) {
+    if (t) document.documentElement.setAttribute("data-theme", t); else document.documentElement.removeAttribute("data-theme");
+    [].forEach.call($("thGrid").children, function (b) { b.setAttribute("aria-checked", b.dataset.t === t ? "true" : "false"); });
+  }
+  [].forEach.call($("thGrid").children, function (b) {
+    b.addEventListener("click", function () { lsSet("azkar-theme", b.dataset.t); applyTheme(b.dataset.t); });
+  });
+  applyTheme(lsGet("azkar-theme") || "");
+
+  // ---------- Ramadan ----------
+  function hijriOff() { var v = parseInt(lsGet("azkar-hijri-off") || "0", 10); return v === 1 || v === -1 ? v : 0; }
+  function hijriParts(d) {
+    try {
+      var o = {};
+      new Intl.DateTimeFormat("en-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "numeric", year: "numeric" })
+        .formatToParts(new Date(d.getTime() + hijriOff() * 86400000))
+        .forEach(function (x) { if (x.type === "day" || x.type === "month" || x.type === "year") o[x.type] = parseInt(x.value, 10); });
+      return o.month ? { y: o.year, m: o.month, d: o.day } : null;
+    } catch (e) { return null; }
+  }
+  var riCache = { key: "", v: null };
+  function ramadanInfo() {
+    var key = todayStr() + "|" + hijriOff();
+    if (riCache.key === key) return riCache.v;
+    var now = new Date(), h = hijriParts(now), v = { on: false, y: 0 };
+    if (h) {
+      if (h.m === 9) v = { on: true, y: h.y, day: h.d };
+      else {
+        v = { on: false, y: h.m > 9 ? h.y + 1 : h.y };
+        if (h.m === 8) for (var i = 1; i <= 31; i++) {
+          var x = hijriParts(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i));
+          if (x && x.m === 9) { v = { on: false, soon: true, left: i, y: x.y }; break; }
+        }
+      }
+    }
+    riCache = { key: key, v: v };
+    return v;
+  }
+  function daysAr(n) { return n === 1 ? "يوم واحد" : n === 2 ? "يومان" : n <= 10 ? n + " أيام" : n + " يومًا"; }
+  function rmLoad(y) {
+    var st = null;
+    try { st = JSON.parse(lsGet("azkar-ramadan") || "null"); } catch (e) {}
+    if (!st || st.y !== y) st = { y: y, days: {}, juz: 0, khatm: 0 };
+    return st;
+  }
+  function rmSave(st) { lsSet("azkar-ramadan", JSON.stringify(st)); }
+  var RM_CHECK = [{ k: "f", n: "صمت اليوم", i: "🌙" }, { k: "t", n: "صلّيت التراويح", i: "🕌" }, { k: "q", n: "قرأت وردي", i: "📖" }, { k: "s", n: "تصدّقت", i: "🤲" }];
+  var rmSel = 0;
+  function renderRamadan() {
+    var box = $("rmPanel"), ri = ramadanInfo(), st = rmLoad(ri.y);
+    box.textContent = "";
+    var hero = el("div", "rm-hero");
+    hero.appendChild(el("i", "rm-moon"));
+    hero.appendChild(el("span", "rm-eyebrow", "رمضان " + ri.y + " هـ"));
+    hero.appendChild(el("b", "rm-title", ri.on ? "اليوم " + ri.day + " من رمضان" : ri.soon ? "باقي " + daysAr(ri.left) + " على رمضان" : "رمضان قادم بإذن الله"));
+    if (ptTimes) {
+      var cd = el("div", "rm-count"); cd.appendChild(el("span", null, "")); cd.appendChild(el("b", null, "--:--:--"));
+      cd.firstChild.id = "rmCdLbl"; cd.lastChild.id = "rmCd";
+      hero.appendChild(cd);
+      var tm = el("div", "rm-times"), t = ptTimes.today;
+      [["الإمساك", new Date(t.fajr.getTime() - 10 * 60000)], ["الفجر", t.fajr], ["المغرب · الإفطار", t.maghrib]].forEach(function (r) {
+        var d = el("div"); d.appendChild(el("span", null, r[0])); d.appendChild(el("b", null, fmtTime(r[1]))); tm.appendChild(d);
+      });
+      hero.appendChild(tm);
+    } else hero.appendChild(el("p", "rm-note", "اسمح بالوصول إلى الموقع لتظهر أوقات السحور والإفطار."));
+    box.appendChild(hero);
+
+    if (ri.on) {
+      if (!rmSel || rmSel > ri.day) rmSel = ri.day;
+      var c1 = el("div", "rm-card"), h3 = el("h3", null, rmSel === ri.day ? "يومي في رمضان" : "اليوم " + rmSel + " من رمضان");
+      h3.appendChild(el("small", null, "اضغط على أي يوم لتعديله"));
+      c1.appendChild(h3);
+      var rec = st.days[rmSel] || {}, chks = el("div", "rm-checks");
+      RM_CHECK.forEach(function (c) {
+        var b = el("button", "rm-chk", c.i + " " + c.n); b.type = "button";
+        b.setAttribute("aria-pressed", rec[c.k] ? "true" : "false");
+        b.addEventListener("click", function () {
+          var r = st.days[rmSel] || {};
+          if (r[c.k]) delete r[c.k]; else r[c.k] = 1;
+          st.days[rmSel] = r; rmSave(st); haptic(20, 1); renderRamadan();
+        });
+        chks.appendChild(b);
+      });
+      c1.appendChild(chks);
+      var grid = el("div", "rm-grid");
+      for (var dd = 1; dd <= 30; dd++) (function (dn) {
+        var r = st.days[dn] || {}, n = Object.keys(r).length, b = el("button", "rm-day" + (n ? " l" + n : "") + (dn === ri.day ? " today" : "") + (dn === rmSel ? " sel" : ""), String(dn));
+        b.type = "button"; b.disabled = dn > ri.day;
+        b.setAttribute("aria-label", "اليوم " + dn + (n ? "، " + n + " من 4" : ""));
+        b.addEventListener("click", function () { rmSel = dn; renderRamadan(); });
+        grid.appendChild(b);
+      })(dd);
+      c1.appendChild(grid);
+      var fasted = Object.keys(st.days).filter(function (k) { return st.days[k].f; }).length;
+      var tar = Object.keys(st.days).filter(function (k) { return st.days[k].t; }).length;
+      c1.appendChild(el("p", "rm-legend", "صمت " + fasted + " · تراويح " + tar + " · كلما امتلأ لون اليوم أنجزت أكثر"));
+      box.appendChild(c1);
+    } else {
+      var c0 = el("div", "rm-card");
+      c0.appendChild(el("h3", null, "يومي في رمضان"));
+      c0.appendChild(el("p", "rm-note", "مع أول أيام رمضان يظهر هنا جدول الشهر: الصيام والتراويح والورد والصدقة لكل يوم، وتصلك تنبيهات السحور والإفطار."));
+      box.appendChild(c0);
+    }
+
+    var c2 = el("div", "rm-card"), h = el("h3", null, "الختمة");
+    h.appendChild(el("small", null, st.khatm ? "أتممت " + st.khatm + (st.khatm === 1 ? " ختمة" : " ختمات") : "جزء كل يوم = ختمة في الشهر"));
+    c2.appendChild(h);
+    c2.appendChild(el("p", "rm-note", st.juz ? "قرأت " + st.juz + " من 30 جزءًا · التالي: الجزء " + (st.juz + 1) : "ابدأ بالجزء الأول، واضغط «قرأت جزءًا» بعد كل جزء."));
+    var bar = el("div", "rm-bar"), fill = el("i"); fill.style.width = (st.juz / 30 * 100) + "%"; bar.appendChild(fill); c2.appendChild(bar);
+    var ks = el("div", "rm-k"), plus = el("button", "btn primary", "قرأت جزءًا +"), minus = el("button", "btn", "تراجع");
+    plus.type = minus.type = "button";
+    plus.addEventListener("click", function () {
+      st.juz++; haptic(25, 1);
+      if (st.juz >= 30) { st.juz = 0; st.khatm++; rmSave(st); renderRamadan(); celebrate({ name: "ختمة القرآن" }); return; }
+      rmSave(st); renderRamadan();
+    });
+    minus.addEventListener("click", function () { if (st.juz > 0) { st.juz--; rmSave(st); renderRamadan(); } });
+    minus.disabled = !st.juz;
+    ks.appendChild(plus); ks.appendChild(minus); c2.appendChild(ks);
+    box.appendChild(c2);
+    tickRamadan();
+  }
+  function tickRamadan() {
+    if (!ptTimes || $("rmPanel").hidden || !$("rmCd")) return;
+    var now = Date.now(), t = ptTimes.today, lbl, at;
+    if (now < t.fajr.getTime()) { lbl = "ينتهي السحور بعد"; at = t.fajr; }
+    else if (now < t.maghrib.getTime()) { lbl = "الإفطار بعد"; at = t.maghrib; }
+    else { lbl = "ينتهي السحور بعد"; at = ptTimes.tomorrowFajr; }
+    $("rmCdLbl").textContent = lbl;
+    $("rmCd").textContent = fmtLeft(at.getTime() - now);
+  }
+  $("sHijri").value = String(hijriOff());
+  $("sHijri").addEventListener("change", function () { lsSet("azkar-hijri-off", $("sHijri").value); riCache.key = ""; render(); if (ptTimes) renderPrayer(); });
+
+  // ---------- المسبحة (free tasbih counter) ----------
+  var TB_PHRASES = ["سُبْحَانَ اللَّهِ", "الْحَمْدُ لِلَّهِ", "اللَّهُ أَكْبَرُ", "لَا إِلَهَ إِلَّا اللَّهُ", "أَسْتَغْفِرُ اللَّهَ", "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ", "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ", "لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ"];
+  var TB_TARGETS = [33, 100, 1000, 0];
+  var tb = { p: TB_PHRASES[0], t: 33, c: 0, r: 0, custom: [], tot: {}, day: "", dn: 0 };
+  try { var tbs = JSON.parse(lsGet("azkar-tasbih") || "null"); if (tbs) for (var tk in tbs) tb[tk] = tbs[tk]; } catch (e) {}
+  function tbSave() { lsSet("azkar-tasbih", JSON.stringify(tb)); }
+  function tbList() { return TB_PHRASES.concat(tb.custom || []); }
+  function renderTasbih() {
+    if (tbList().indexOf(tb.p) < 0) tb.p = TB_PHRASES[0];
+    var ph = $("tbPhrases"); ph.textContent = "";
+    tbList().forEach(function (p) {
+      var custom = TB_PHRASES.indexOf(p) < 0, b = el("button", "tb-chip", p);
+      b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", p === tb.p ? "true" : "false");
+      if (custom && p === tb.p) {
+        var x = el("span", "x", "✕"); x.setAttribute("aria-label", "حذف هذا الذكر"); b.appendChild(x);
+        x.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          tb.custom = tb.custom.filter(function (q) { return q !== p; }); tb.p = TB_PHRASES[0]; tb.c = 0; tb.r = 0; tbSave(); renderTasbih();
+        });
+      }
+      b.addEventListener("click", function () { if (tb.p === p) return; tb.p = p; tb.c = 0; tb.r = 0; tbSave(); renderTasbih(); });
+      ph.appendChild(b);
+    });
+    var add = el("button", "tb-chip add", "+ ذكر آخر"); add.type = "button";
+    add.addEventListener("click", function () { $("tbAddForm").hidden = !$("tbAddForm").hidden; if (!$("tbAddForm").hidden) $("tbAddIn").focus(); });
+    ph.appendChild(add);
+    var tg = $("tbTargets"); tg.textContent = "";
+    TB_TARGETS.forEach(function (n) {
+      var b = el("button", "tb-chip tg", n ? "× " + n : "بلا حد"); b.type = "button";
+      b.setAttribute("role", "radio"); b.setAttribute("aria-checked", n === tb.t ? "true" : "false");
+      b.addEventListener("click", function () { tb.t = n; tb.c = 0; tb.r = 0; tbSave(); renderTasbih(); });
+      tg.appendChild(b);
+    });
+    var on = ph.querySelector('[aria-checked="true"]');
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    tbUpdate();
+  }
+  function tbUpdate() {
+    if (tb.day !== todayStr()) { tb.day = todayStr(); tb.dn = 0; }
+    $("tbPhrase").textContent = tb.p;
+    $("tbCount").textContent = tb.c;
+    $("tbOf").textContent = tb.t ? "من " + tb.t : "تسبيحة";
+    $("tbRing").style.setProperty("--p", tb.t ? (tb.c / tb.t * 100).toFixed(1) : (tb.c % 100));
+    $("tbRound").textContent = tb.t && tb.c >= tb.t ? "✓ أتممت " + tb.t + " · اضغط لدورة جديدة" : tb.r ? "الدورة " + (tb.r + 1) : "";
+    $("tbToday").textContent = tb.dn;
+    $("tbTotal").textContent = (tb.tot && tb.tot[tb.p]) || 0;
+    $("tbRounds").textContent = tb.r;
+    $("tbPad").setAttribute("aria-label", tb.p + "، " + tb.c + (tb.t ? " من " + tb.t : "") + ". اضغط للتسبيح");
+  }
+  $("tbPad").addEventListener("click", function () {
+    if (tb.day !== todayStr()) { tb.day = todayStr(); tb.dn = 0; }
+    if (tb.t && tb.c >= tb.t) tb.c = 0;
+    tb.c++; tb.dn++;
+    tb.tot = tb.tot || {}; tb.tot[tb.p] = (tb.tot[tb.p] || 0) + 1;
+    var pad = $("tbPad");
+    if (tb.t && tb.c === tb.t) {
+      tb.r++; haptic([70, 50, 70], 2);
+      pad.classList.remove("hit"); void pad.offsetWidth; pad.classList.add("hit");
+    } else haptic(18, 1);
+    tbSave(); tbUpdate();
+  });
+  $("tbUndo").addEventListener("click", function () {
+    if (tb.c <= 0) return;
+    if (tb.t && tb.c === tb.t) tb.r = Math.max(0, tb.r - 1);
+    tb.c--; tb.dn = Math.max(0, tb.dn - 1);
+    if (tb.tot && tb.tot[tb.p]) tb.tot[tb.p]--;
+    tbSave(); tbUpdate();
+  });
+  $("tbReset").addEventListener("click", function () {
+    var b = $("tbReset");
+    if (!b.dataset.sure && tb.c) { b.dataset.sure = "1"; b.textContent = "تأكيد التصفير"; setTimeout(function () { delete b.dataset.sure; b.textContent = "تصفير"; }, 3000); return; }
+    delete b.dataset.sure; b.textContent = "تصفير";
+    tb.c = 0; tb.r = 0; tbSave(); tbUpdate();
+  });
+  $("tbAddForm").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var v = $("tbAddIn").value.replace(/\s+/g, " ").trim().slice(0, 80);
+    if (!v) return;
+    tb.custom = tb.custom || [];
+    if (tbList().indexOf(v) < 0) tb.custom.push(v);
+    tb.p = v; tb.c = 0; tb.r = 0; tbSave();
+    $("tbAddIn").value = ""; $("tbAddForm").hidden = true;
+    renderTasbih();
+  });
+
+  // ---------- focus mode: one dhikr full screen, tap anywhere to count ----------
+  var fc = { items: [], i: 0, lp: null, lpFired: false, x0: 0, y0: 0, busy: false };
+  function fcOpen() {
+    fc.items = lastItems.filter(function (it) { return !removed[it.id]; });
+    if (!fc.items.length) return;
+    var first = 0;
+    for (var k = 0; k < fc.items.length; k++) if (left(fc.items[k]) > 0) { first = k; break; }
+    fc.i = first;
+    $("focus").hidden = false; document.body.style.overflow = "hidden";
+    fcShow();
+  }
+  function fcClose() { $("focus").hidden = true; document.body.style.overflow = ""; render(); }
+  function fcShow() {
+    var it = fc.items[fc.i], n = countOf(it), l = left(it);
+    $("fcWhen").textContent = it.w || "";
+    $("fcTxt").textContent = it.t;
+    $("focus").classList.toggle("long", it.t.length > 220);
+    $("fcSrc").textContent = (it.g ? it.g : "") + (it.s ? " · " + it.s : "");
+    $("fcPos").textContent = (fc.i + 1) + " من " + fc.items.length;
+    $("fcLeft").textContent = l === 0 ? "✓" : l;
+    $("fcRing").classList.toggle("done", l === 0);
+    $("fcRing").style.setProperty("--p", ((n - l) / n * 100).toFixed(1));
+    var dots = $("fcDots"); dots.textContent = "";
+    if (fc.items.length <= 40) fc.items.forEach(function (x, j) { dots.appendChild(el("i", j === fc.i ? "c" : left(x) === 0 ? "d" : "")); });
+    $("fcBody").scrollTop = 0;
+  }
+  function fcGo(d) {
+    var j = fc.i + d;
+    if (j < 0 || j >= fc.items.length) return;
+    var f = $("focus"); f.classList.add("swap");
+    setTimeout(function () { fc.i = j; fcShow(); f.classList.remove("swap"); }, 160);
+  }
+  function fcTap() {
+    if (fc.busy) return;
+    checkDay();
+    var it = fc.items[fc.i], l = left(it);
+    if (l === 0) { fcGo(1); return; }
+    prog.left[it.id] = l - 1; saveProg();
+    var f = $("focus"); f.classList.add("tap"); setTimeout(function () { f.classList.remove("tap"); }, 90);
+    fcShow();
+    if (l - 1 > 0) { haptic(25, 1); return; }
+    var allDone = fc.items.every(function (x) { return left(x) === 0; });
+    if (allDone) {
+      haptic([120, 70, 120, 70, 260], 3);
+      markAdhkarDone(lastCat);
+      fc.busy = true;
+      setTimeout(function () { fc.busy = false; fcClose(); celebrate(lastCatObj); }, 450);
+      return;
+    }
+    haptic([70, 50, 70], 2);
+    var next = -1;
+    for (var k = fc.i + 1; k < fc.items.length; k++) if (left(fc.items[k]) > 0) { next = k; break; }
+    if (next < 0) for (k = 0; k < fc.i; k++) if (left(fc.items[k]) > 0) { next = k; break; }
+    fc.busy = true;
+    setTimeout(function () { fc.busy = false; if (next >= 0) fcGo(next - fc.i); }, 380);
+  }
+  function fcUndo() {
+    var it = fc.items[fc.i], n = countOf(it), l = left(it);
+    if (l >= n) return;
+    prog.left[it.id] = l + 1; saveProg(); fcShow(); haptic(15, 1); toast("تراجعت عدّة واحدة");
+  }
+  $("focusBtn").addEventListener("click", fcOpen);
+  $("fcClose").addEventListener("click", function (ev) { ev.stopPropagation(); fcClose(); });
+  var fcArea = $("focus");
+  fcArea.addEventListener("pointerdown", function (ev) {
+    if (ev.target.closest("#fcClose")) return;
+    fc.x0 = ev.clientX; fc.y0 = ev.clientY; fc.lpFired = false;
+    fc.lp = setTimeout(function () { fc.lpFired = true; fcUndo(); }, 550);
+  });
+  fcArea.addEventListener("pointermove", function (ev) { if (fc.lp && (Math.abs(ev.clientX - fc.x0) > 10 || Math.abs(ev.clientY - fc.y0) > 10)) { clearTimeout(fc.lp); fc.lp = null; } });
+  fcArea.addEventListener("pointercancel", function () { clearTimeout(fc.lp); fc.lp = null; });
+  fcArea.addEventListener("pointerup", function (ev) {
+    clearTimeout(fc.lp); fc.lp = null;
+    if (ev.target.closest("#fcClose") || fc.lpFired) return;
+    var dx = ev.clientX - fc.x0, dy = ev.clientY - fc.y0;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { fcGo(dx > 0 ? 1 : -1); return; } // RTL: swipe right = next
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) return; // a scroll, not a tap
+    fcTap();
+  });
+  fcArea.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+  document.addEventListener("keydown", function (ev) {
+    if ($("focus").hidden) return;
+    if (ev.key === "Escape") fcClose();
+    else if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); fcTap(); }
+    else if (ev.key === "ArrowLeft") fcGo(1);
+    else if (ev.key === "ArrowRight") fcGo(-1);
+  });
+
   // ---------- updates: apply a new version as soon as the app is opened or brought back ----------
   // Compares the published files' fingerprints (ETag) with the ones this copy started with.
   var buildSig = null, updating = false;
@@ -1289,7 +1665,7 @@
     }).catch(function () {});
   }
   var APP_FILES = ["index.html", "app.js", "prayer.js"];
-  function canReloadMain() { return !editing && $("sheet").hidden && $("alertCard").hidden && $("myForm").hidden && $("celebrate").hidden; }
+  function canReloadMain() { return !editing && $("focus").hidden && $("sheet").hidden && $("alertCard").hidden && $("myForm").hidden && $("celebrate").hidden; }
   setTimeout(function () { checkForUpdate(APP_FILES, canReloadMain); }, 1500);
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible") checkForUpdate(APP_FILES, canReloadMain);
